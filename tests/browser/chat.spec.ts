@@ -23,7 +23,7 @@ test("IME confirmation leaves the composer draft available for a later Enter", a
   await page.goto("/");
   const composer = page.getByRole("textbox", { name: "消息", exact: true });
   await composer.fill("还在选字");
-  const keydownWasAllowed = (init: KeyboardEventInit & { keyCode?: number }) =>
+  const keydownWasAllowed = (init: { isComposing?: boolean; keyCode?: number }) =>
     composer.evaluate(
       (element, options) =>
         element.dispatchEvent(new KeyboardEvent("keydown", {
