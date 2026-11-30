@@ -2,6 +2,48 @@ import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { defaultSettings } from "../../src/shared/chat";
+
+test("IME confirmation leaves the composer draft available for a later Enter", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.route("**/api/bootstrap*", (route) =>
+    route.fulfill({
+      json: {
+        authenticated: true,
+        chats: [],
+        groups: [],
+        providers: [],
+        settings: defaultSettings(),
+        current: null,
+      },
+    }),
+  );
+  await page.goto("/");
+  const composer = page.getByRole("textbox", { name: "消息", exact: true });
+  await composer.fill("还在选字");
+  const keydownWasAllowed = (init: { isComposing?: boolean; keyCode?: number }) =>
+    composer.evaluate(
+      (element, { isComposing = false, keyCode }) => {
+        const event = new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "Enter",
+          isComposing,
+        });
+        if (keyCode !== undefined) {
+          Object.defineProperty(event, "keyCode", { value: keyCode });
+        }
+        return element.dispatchEvent(event);
+      },
+      init,
+    );
+  expect(await keydownWasAllowed({ isComposing: true })).toBe(true);
+  expect(await keydownWasAllowed({ keyCode: 229 })).toBe(true);
+  await expect(composer).toHaveValue("还在选字");
+  expect(await keydownWasAllowed({})).toBe(false);
+});
 
 test("repeated questions switch complete user-answer sends on desktop and phone", async ({
   page,
