@@ -25,13 +25,18 @@ test("IME confirmation leaves the composer draft available for a later Enter", a
   await composer.fill("还在选字");
   const keydownWasAllowed = (init: { isComposing?: boolean; keyCode?: number }) =>
     composer.evaluate(
-      (element, options) =>
-        element.dispatchEvent(new KeyboardEvent("keydown", {
+      (element, { isComposing = false, keyCode }) => {
+        const event = new KeyboardEvent("keydown", {
           bubbles: true,
           cancelable: true,
           key: "Enter",
-          ...options,
-        })),
+          isComposing,
+        });
+        if (keyCode !== undefined) {
+          Object.defineProperty(event, "keyCode", { value: keyCode });
+        }
+        return element.dispatchEvent(event);
+      },
       init,
     );
   expect(await keydownWasAllowed({ isComposing: true })).toBe(true);
