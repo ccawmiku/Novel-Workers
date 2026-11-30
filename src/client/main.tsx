@@ -2679,6 +2679,7 @@ function App() {
                       e.key === "Enter" &&
                       !e.shiftKey &&
                       !e.nativeEvent.isComposing &&
+                      e.nativeEvent.keyCode !== 229 &&
                       desktopInput() &&
                       appearance.enter
                     ) {
