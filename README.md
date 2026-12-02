@@ -1,14 +1,15 @@
-# 在线AI · Workers Chat
+# Workers Chat · 在线 AI
 
-v1.3.0：单聊天正文样式，十种固定规则、短标记、字号和浅色背景；安全 HTML 扩展、实时预览及普通 Markdown 复制导出。保留[缓存编排与双窗口对比](docs/CACHE_COMPARISON.md)。
+运行在 Cloudflare Workers 上的单用户文本聊天应用。使用自备的 OpenAI 兼容服务商，管理同一对话的不同分支，执行写作辅助任务，并可按需在关闭页面后继续后台生成。
 
-运行于 Cloudflare 免费套餐的单用户、纯文字 AI 聊天网站，调用自己的 OpenAI 兼容 Chat Completions API。当前生产地址：[chat.yaemiko.lol](https://chat.yaemiko.lol/)。
-
-支持消息树与分支、Markdown、流式与后台生成、服务商和模型管理、分组/归档、导入导出、设备直连、外观设置及全账号 Cloudflare 额度。插件包括补充提问、写前分析、追问建议、重写提示，另有独立回复摘要。默认思考强度“跟随接口”，显式设置不支持的参数时直接显示错误。
+- 在浏览器中编辑和分支消息，比较独立对话窗口，管理分组、归档和回收站。
+- 管理服务商与模型，可选 Worker 后台生成或浏览器直连。先保存服务商，再手动获取模型并启用要使用的模型。
+- 支持补充提问、写前分析、追问建议、重写提示和摘要。正文样式与字数要求在当前聊天中使用。[插件说明](docs/PLUGINS.md)
+- 聊天可按当前路线导出 Markdown，也可导出完整消息树 JSON。设置备份单独管理，默认排除服务商 API Key。[备份和恢复](docs/DEPLOYMENT.md#恢复)
 
 ## 本地运行
 
-需要 Node.js 22.18 以上和 npm。
+需要 Node.js 22.18 或更新版本。CI 使用 Node.js 24。
 
 ```sh
 npm ci
@@ -16,26 +17,34 @@ npm run dev:init
 npm run dev
 ```
 
-打开 http://localhost:5173 。随机本地密码位于 `~/.config/workers-chat/local-login.json`；`.dev.vars`、运行数据和真实凭证不进入 Git。设置中保存服务商与手动获取模型是独立操作；新模型默认关闭，需要启用并选择默认模型。
+打开 `http://localhost:5173`，使用 `~/.config/workers-chat/local-login.json` 中的本地密码登录。`dev:init` 生成本地 `.dev.vars` 并应用待执行的 D1 迁移；数据库状态保存在 `.cloudflare/state/v3`。浏览器测试会写入本地聊天和配置，使用单独的测试检出可保留现有开发数据。
 
-## 验证
+## 架构与部署
+
+React、TypeScript 和 Vite 负责界面。Worker 提供 `/api/*`，D1 保存聊天、设置和任务记录，`Progress` Durable Object 协调进度，`Generation` 和 `TitleGeneration` Workflows 处理生成和标题后台任务。
+
+[cloudflare.config.ts](cloudflare.config.ts) 声明 Worker 和绑定，[database.config.ts](database.config.ts) 指定 D1，[migrations/](migrations/) 保存按序迁移。部署使用项目锁定的 `cf` CLI。首次部署、已有环境升级和迁移按[部署指南](docs/DEPLOYMENT.md)执行，沿用现有 D1 身份并先核对尚未应用的迁移。
+
+| Worker Secret | 用途 |
+| --- | --- |
+| `PASSWORD_HASH`、`RECOVERY_HASH` | 登录与离线恢复凭证的散列。 |
+| `ENCRYPTION_KEY` | 加密服务商凭据。恢复数据时保留原密钥。 |
+| `CF_ANALYTICS_TOKEN`、`CF_ANALYTICS_ACCOUNT_ID` | 可选账号级额度面板的只读查询配置。 |
+
+部署时使用 `npm run auth:prepare` 生成受保护的登录凭证文件，并离线保存恢复码。上游连通性脚本使用 `UPSTREAM_BASE_URL`、`UPSTREAM_API_KEY`、`TEST_OPENAI_MODEL`。这些变量的用途和运行时 Worker secrets 分别见 [.env.example](.env.example) 与部署指南。
+
+## 开发与验证
 
 ```sh
 npm run check
 npx playwright install chromium webkit
 npm run test:browser
+python -m unittest discover -s tests -p '*_test.py'
 npm run deploy:dry
 ```
 
-单元测试包含真实 workerd、D1、DO、Workflows 和超过 30 秒的后台用例。浏览器测试会替换专用本地数据库中的设置，生成的截图仅保留为本地测试产物。Chromium/WebKit 的手机视口不等同实体 iPhone 验证。
+`npm run check` 运行类型检查、Svelte 组件检查、Vitest 与生产构建。Vitest 覆盖本地 workerd、D1、Durable Objects 和 Workflows。Playwright 包含 Chromium 和 WebKit 手机视口。线上验收范围见 [验收检查](docs/ACCEPTANCE.md) 和 [生产验证记录](docs/PRODUCTION.md)。
 
-可选上游检查：按环境变量提供 `UPSTREAM_BASE_URL`、`UPSTREAM_API_KEY`，运行 `python scripts/test-upstream.py`。私有尝试记录避免重新发送已经完成或结果未知的请求。离线检查：`python -m unittest discover -s tests -p '*_test.py'`。
-
-## 维护资料
-
-- [规格](SPEC.md)、[工程约束](AGENTS.md)、[当前进度与边界](docs/PROGRESS.md)、[验收检查](docs/ACCEPTANCE.md)。
-- [插件工作原理、流程图、默认提示词](docs/PLUGINS.md)、[各插件上下文组成](docs/PLUGIN_CONTEXT.md)。
-- [部署与恢复](docs/DEPLOYMENT.md)、[生产验证](docs/PRODUCTION.md)、[运行时及额度依据](docs/RUNTIME.md)。
-- [第三方许可](docs/THIRD_PARTY.md)、原始视觉参考 `references/`。
-
-重复历史报告、旧交接问答和过时生成截图已清理，历史版本可在 Git 中查阅。当前状态以源码、上述维护文档和用户最新确认需求为准。
+- [项目规格](SPEC.md) · [工程约束](AGENTS.md) · [维护状态](docs/PROGRESS.md)
+- [插件上下文](docs/PLUGIN_CONTEXT.md) · [双窗口对比](docs/CACHE_COMPARISON.md) · [运行时依据](docs/RUNTIME.md)
+- OpenWebUI、Svelte Flow 等组件的来源和许可见 [第三方说明](docs/THIRD_PARTY.md)。
