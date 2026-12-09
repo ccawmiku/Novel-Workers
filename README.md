@@ -17,7 +17,7 @@ npm run dev:init
 npm run dev
 ```
 
-打开 `http://localhost:5173`，使用 `~/.config/workers-chat/local-login.json` 中的本地密码登录。`dev:init` 生成本地 `.dev.vars` 并应用待执行的 D1 迁移；数据库状态保存在 `.cloudflare/state/v3`。浏览器测试会写入本地聊天和配置，使用单独的测试检出可保留现有开发数据。
+生产环境通过 Cloudflare Access 登录；API 会验证 Access 签名。普通本地开发环境不能直接伪造生产 Access 令牌，自动化测试使用隔离的模拟签名。`dev:init` 生成本地 `.dev.vars` 并应用待执行的 D1 迁移；数据库状态保存在 `.cloudflare/state/v3`。浏览器测试会写入本地聊天和配置，使用单独的测试检出可保留现有开发数据。
 
 ## 架构与部署
 
@@ -27,11 +27,11 @@ React、TypeScript 和 Vite 负责界面。Worker 提供 `/api/*`，D1 保存聊
 
 | Worker Secret | 用途 |
 | --- | --- |
-| `PASSWORD_HASH`、`RECOVERY_HASH` | 登录与离线恢复凭证的散列。 |
+| `PASSWORD_HASH`、`RECOVERY_HASH` | 旧密码散列仅用于查看或导出服务商密钥时的二次确认；不用于站点登录。 |
 | `ENCRYPTION_KEY` | 加密服务商凭据。恢复数据时保留原密钥。 |
 | `CF_ANALYTICS_TOKEN`、`CF_ANALYTICS_ACCOUNT_ID` | 可选账号级额度面板的只读查询配置。 |
 
-部署时使用 `npm run auth:prepare` 生成受保护的登录凭证文件，并离线保存恢复码。上游连通性脚本使用 `UPSTREAM_BASE_URL`、`UPSTREAM_API_KEY`、`TEST_OPENAI_MODEL`。这些变量的用途和运行时 Worker secrets 分别见 [.env.example](.env.example) 与部署指南。
+现有部署应保留原密码散列和加密密钥，以免影响敏感密钥确认或已有数据。上游连通性脚本使用 `UPSTREAM_BASE_URL`、`UPSTREAM_API_KEY`、`TEST_OPENAI_MODEL`。这些变量的用途和运行时 Worker secrets 分别见 [.env.example](.env.example) 与部署指南。
 
 ## 开发与验证
 

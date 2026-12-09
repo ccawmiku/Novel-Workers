@@ -1,3 +1,4 @@
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { HttpError } from "./store";
 import type { LoginNotice } from "../shared/auth";
 const encoder = new TextEncoder();
@@ -120,19 +121,15 @@ export function upstreamUrl(value: string) {
     throw new HttpError(400, "不能使用本地或私网服务商地址");
   return url.href.replace(/\/$/, "");
 }
-export async function authenticate(request: Request, env: Env) {
-  const token = request.headers
-    .get("Cookie")
-    ?.match(/(?:^|;\s*)session=([^;]+)/)?.[1];
-  if (!token) throw new HttpError(401, "请先登录");
-  const tokenHash = await digest(token);
-  const session = await env.DB.prepare(
-    "SELECT token_hash FROM sessions WHERE token_hash=?",
-  )
-    .bind(tokenHash)
-    .first();
-  if (!session) throw new HttpError(401, "登录已失效");
-  return tokenHash;
+const accessIssuer = "https://ccawnas.cloudflareaccess.com";
+const accessKeys = createRemoteJWKSet(new URL(accessIssuer + "/cdn-cgi/access/certs"));
+export async function authenticate(request: Request, _env: Env) {
+  const token = request.headers.get("Cf-Access-Jwt-Assertion");
+  if (!token) throw new HttpError(401, "请通过 Cloudflare Access 登录");
+  try {
+    const { payload } = await jwtVerify(token, accessKeys, { issuer: accessIssuer, audience: "6b055a1a9dc63ac6005f023141d1d3556a5887d6db6bdd32ad34e6c0c6500f6f", algorithms: ["RS256"] });
+    return payload.sub ?? payload.email;
+  } catch { throw new HttpError(401, "Access 登录已失效"); }
 }
 export async function authRow(env: Env) {
   if (!env.PASSWORD_HASH || !env.RECOVERY_HASH || !env.ENCRYPTION_KEY)

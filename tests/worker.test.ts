@@ -1,3 +1,4 @@
+import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import type { SettingsBackup } from "../src/shared/backup";
 import { beforeAll, afterAll, describe, it, expect } from "vitest";
 import { Miniflare, Response as MFResponse } from "miniflare";
@@ -23,6 +24,7 @@ const hash = (s: string) => {
 };
 let mf: Miniflare,
   cookie = "",
+  publicJwk: Record<string, unknown>,
   provider: Provider,
   settings: Settings;
 const summaryCalls: Record<string, unknown>[] = [];
@@ -42,7 +44,7 @@ async function request(
     method,
     headers: {
       ...(device ? { "X-Chat-Transport": "device" } : {}),
-      ...(useCookie ? { Cookie: cookie } : {}),
+      ...(useCookie ? { "Cf-Access-Jwt-Assertion": cookie } : {}),
       ...(method !== "GET"
         ? { "Content-Type": "application/json", Origin: origin }
         : {}),
@@ -101,6 +103,10 @@ async function waitSummary(
   throw Error("summary transition timeout");
 }
 beforeAll(async () => {
+  const pair = await generateKeyPair("RS256", { extractable: true });
+  publicJwk = { ...(await exportJWK(pair.publicKey)), kid: "test-key", alg: "RS256", use: "sig" };
+  cookie = await new SignJWT({ email: "owner@example.test" }).setProtectedHeader({ alg: "RS256", kid: "test-key" }).setIssuer("https://ccawnas.cloudflareaccess.com").setAudience("6b055a1a9dc63ac6005f023141d1d3556a5887d6db6bdd32ad34e6c0c6500f6f").setSubject("test-user").setIssuedAt().setExpirationTime("1h").sign(pair.privateKey);
+
   const built = await build({
     entryPoints: ["src/server/index.ts"],
     bundle: true,
@@ -164,6 +170,7 @@ beforeAll(async () => {
             type: "fetcher",
             handler: async (req) => {
               const url = new URL(req.url);
+              if (url.hostname === "ccawnas.cloudflareaccess.com" && url.pathname === "/cdn-cgi/access/certs") return MFResponse.json({ keys: [publicJwk] });
               if (
                 url.hostname === "api.cloudflare.com" &&
                 url.pathname === "/client/v4/graphql"
@@ -585,29 +592,10 @@ afterAll(async () => {
   await mf?.dispose();
 });
 describe("workerd HTTP + D1 + Workflows", () => {
-  it("requires authentication and same-origin mutations, hashes sessions, and never lists API keys", async () => {
+  it("requires Access and same-origin mutations, and never lists API keys", async () => {
     expect((await request("/chats", "GET", undefined, false)).status).toBe(401);
-    expect(
-      (
-        await request(
-          "/auth/login",
-          "POST",
-          { password: fixturePassword },
-          false,
-          "https://evil.test",
-        )
-      ).status,
-    ).toBe(403);
-    const login = await request(
-      "/auth/login",
-      "POST",
-      { password: fixturePassword },
-      false,
-    );
-    expect(login.status).toBe(200);
-    cookie = login.headers.get("set-cookie")!.split(";")[0]!;
-    expect(login.headers.get("set-cookie")).toContain("HttpOnly");
-    expect(login.headers.get("set-cookie")).toContain("Secure");
+    expect((await request("/chats", "POST", {}, true, "https://evil.test")).status).toBe(403);
+    expect((await request("/auth/login", "POST", {password: fixturePassword}, false)).status).toBe(404);
     provider = await value<Provider>("/providers", "POST", {
       name: "Fixture",
       baseUrl: "https://upstream.test/v1",
@@ -685,8 +673,7 @@ describe("workerd HTTP + D1 + Workflows", () => {
         })
       ).status,
     ).toBe(409);
-    const sessions = await value<{ id: string }[]>("/auth/sessions");
-    expect(sessions[0]!.id).not.toBe(cookie.replace("session=", ""));
+
   });
   it("collects free-text length requirements after analysis, injects only three current fields, and never calls a model for the local plugin", async () => {
     controls.mode = "normal";
@@ -1501,7 +1488,6 @@ describe("workerd HTTP + D1 + Workflows", () => {
     const chat = await value<Chat>("/chats", "POST", {});
     await value("/chats/" + chat.id, "PATCH", { unread: true });
     for (const path of [
-      "/auth/logout",
       "/chats/" + chat.id + "/seen",
       "/chats/" + chat.id + "/stop",
     ])
@@ -2341,7 +2327,7 @@ describe("workerd HTTP + D1 + Workflows", () => {
         "https://chat.test/api/jobs/" + jobId + "/events",
         {
           headers: {
-            Cookie: cookie,
+            "Cf-Access-Jwt-Assertion": cookie,
             Origin: "https://chat.test",
             Upgrade: "websocket",
           },
@@ -2386,7 +2372,7 @@ describe("workerd HTTP + D1 + Workflows", () => {
           "https://chat.test/api/jobs/" + jobId + "/events",
           {
             headers: {
-              Cookie: cookie,
+              "Cf-Access-Jwt-Assertion": cookie,
               Origin: "https://evil.test",
               Upgrade: "websocket",
             },
@@ -4016,166 +4002,11 @@ describe("workerd HTTP + D1 + Workflows", () => {
     expect(summaryCalls.length - before).toBe(1);
     summaryControls.delay = 0;
   }, 45000);
-  it("bans five consecutive login failures per IP, reports timestamps only after login and expires the ban", async () => {
-    const db = await mf.getD1Database("DB");
-    await db.batch([
-      db.prepare("DELETE FROM login_guards"),
-      db.prepare("DELETE FROM login_notice"),
-    ]);
-    const attempt = (ip: string, password: string, recovery = false) =>
-      mf.dispatchFetch(
-        "https://chat.test/api/auth/" + (recovery ? "recover" : "login"),
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Origin: "https://chat.test",
-            "CF-Connecting-IP": ip,
-          },
-          body: JSON.stringify({ password }),
-        },
-      );
-    const started = Date.now();
-    for (let i = 0; i < 4; i++)
-      expect((await attempt("192.0.2.1", "incorrect")).status).toBe(401);
-    const banned = await attempt("192.0.2.1", "incorrect");
-    expect(banned.status).toBe(429);
-    expect(Number(banned.headers.get("Retry-After"))).toBeGreaterThan(890);
-    const body = (await banned.json()) as {
-      retryAt: number;
-      failedAttempts?: unknown;
-    };
-    expect(body.retryAt).toBeGreaterThan(Date.now() + 890000);
-    expect(body.failedAttempts).toBeUndefined();
-    expect((await attempt("192.0.2.1", fixturePassword)).status).toBe(429);
-    const blocked = await db
-      .prepare("SELECT failures,blocked_until FROM login_guards")
-      .first<{ failures: number; blocked_until: number }>();
-    expect(blocked).toEqual({ failures: 5, blocked_until: body.retryAt });
-    const valid = await attempt("192.0.2.2", fixturePassword);
-    expect(valid.status).toBe(200);
-    const notice = (
-      (await valid.json()) as {
-        failedAttempts: { count: number; firstAt: number; lastAt: number };
-      }
-    ).failedAttempts;
-    expect(notice.count).toBe(5);
-    expect(notice.firstAt).toBeGreaterThanOrEqual(started);
-    expect(notice.lastAt).toBeGreaterThanOrEqual(notice.firstAt);
-    expect(
-      (
-        (await (await attempt("192.0.2.2", fixturePassword)).json()) as {
-          failedAttempts?: unknown;
-        }
-      ).failedAttempts,
-    ).toBeUndefined();
-    // Advance only persisted expiry; no real 15-minute sleep or production writes.
-    await db
-      .prepare("UPDATE login_guards SET blocked_until=?,updated_at=?")
-      .bind(Date.now() - 1, Date.now() - 900001)
-      .run();
-    expect((await attempt("192.0.2.1", "incorrect")).status).toBe(401);
-    expect(
-      (
-        await db
-          .prepare("SELECT failures FROM login_guards")
-          .first<{ failures: number }>()
-      )?.failures,
-    ).toBe(1);
-    expect((await attempt("192.0.2.1", fixturePassword)).status).toBe(200);
-    expect(
-      (
-        await db
-          .prepare("SELECT COUNT(*) AS n FROM login_guards")
-          .first<{ n: number }>()
-      )?.n,
-    ).toBe(0);
-    for (let i = 0; i < 4; i++)
-      expect((await attempt("192.0.2.3", "incorrect", i === 0)).status).toBe(
-        401,
-      );
-    expect((await attempt("192.0.2.3", fixturePassword)).status).toBe(200);
-    expect((await attempt("192.0.2.3", "incorrect")).status).toBe(401);
-    expect(
-      (
-        await db
-          .prepare("SELECT failures FROM login_guards")
-          .first<{ failures: number }>()
-      )?.failures,
-    ).toBe(1);
-    await db.batch([
-      db.prepare("DELETE FROM login_guards"),
-      db.prepare("DELETE FROM login_notice"),
-    ]);
-    const burst = await Promise.all(
-      Array.from({ length: 8 }, () => attempt("192.0.2.4", "incorrect")),
-    );
-    expect(burst.filter((r) => r.status === 401)).toHaveLength(4);
-    expect(burst.filter((r) => r.status === 429)).toHaveLength(4);
-    expect(
-      (
-        await db
-          .prepare("SELECT count FROM login_notice")
-          .first<{ count: number }>()
-      )?.count,
-    ).toBe(5);
-    await db.batch([
-      db.prepare("DELETE FROM login_guards"),
-      db.prepare("DELETE FROM login_notice"),
-    ]);
-  });
-  it("changes password and revokes every prior session", async () => {
-    const response = await value<{ recoveryCode: string }>(
-      "/auth/password",
-      "POST",
-      { password: fixturePassword, newPassword: "synthetic-new-password-123" },
-    );
-    expect(response.recoveryCode.length).toBeGreaterThan(50);
+  it("rejects forged access assertions", async () => {
+    const saved = cookie;
+    cookie = "not-a-valid-jwt";
     expect((await request("/chats")).status).toBe(401);
-  });
-  it("consumes a recovery code once under concurrent resets and returns a replacement", async () => {
-    const login = await request(
-      "/auth/login",
-      "POST",
-      { password: "synthetic-new-password-123" },
-      false,
-    );
-    expect(login.status).toBe(200);
-    cookie = login.headers.get("set-cookie")!.split(";")[0]!;
-    const code = await value<{ recoveryCode: string }>(
-      "/auth/recovery-code",
-      "POST",
-      { password: "synthetic-new-password-123" },
-    );
-    const responses = await Promise.all(
-      ["recovered-fixture-one-123", "recovered-fixture-two-123"].map(
-        (newPassword) =>
-          request(
-            "/auth/recover",
-            "POST",
-            { password: code.recoveryCode, newPassword },
-            false,
-          ),
-      ),
-    );
-    expect(responses.map((r) => r.status).sort()).toEqual([200, 401]);
-    const good = responses.find((r) => r.status === 200)!;
-    const result = (await good.json()) as { recoveryCode: string };
-    expect(result.recoveryCode).not.toBe(code.recoveryCode);
-    expect(result.recoveryCode.length).toBeGreaterThan(50);
-    expect((await request("/chats")).status).toBe(401);
-    expect(
-      (
-        await request(
-          "/auth/recover",
-          "POST",
-          {
-            password: code.recoveryCode,
-            newPassword: "must-not-reuse-fixture",
-          },
-          false,
-        )
-      ).status,
-    ).toBe(401);
+    cookie = saved;
+    expect((await request("/chats")).status).toBe(200);
   });
 });

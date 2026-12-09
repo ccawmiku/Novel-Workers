@@ -261,55 +261,6 @@ async function api(request: Request, env: Env) {
   requireMethod(path, method);
   const body =
     method === "GET" || method === "HEAD" ? {} : await readBody(request);
-  if (path === "/api/auth/login" || path === "/api/auth/recover") {
-    const loginKey = await checkLoginGuard(request, env);
-    const row = await authRow(env),
-      recovery = path.endsWith("recover");
-    if (
-      !(await verifyPassword(
-        str(body.password, 1024),
-        recovery ? row.recovery_hash : row.password_hash,
-      ))
-    )
-      return failedLogin(env, loginKey);
-    if (recovery) {
-      const next = str(body.newPassword, 1024);
-      if (next.length < PASSWORD_MIN_LENGTH)
-        throw new HttpError(400, `新密码至少 ${PASSWORD_MIN_LENGTH} 个字符`);
-      const code = uuid() + uuid();
-      const changed = await env.DB.batch([
-        env.DB.prepare(
-          "UPDATE auth SET password_hash=?,recovery_hash=? WHERE id=1 AND recovery_hash=?",
-        ).bind(
-          await passwordHash(next),
-          await passwordHash(code),
-          row.recovery_hash,
-        ),
-        env.DB.prepare("DELETE FROM sessions WHERE (SELECT changes())>0"),
-      ]);
-      if (!changed[0]!.meta.changes) throw new HttpError(401, "恢复码已失效");
-      await resetRateLimit(request, env);
-      await resetLoginGuard(env, loginKey);
-      return Response.json({
-        ok: true,
-        recoveryConsumed: true,
-        recoveryCode: code,
-      });
-    }
-    const token = uuid() + uuid();
-    const failedAttempts = await createLoginSession(
-      request,
-      env,
-      loginKey,
-      await digest(token),
-      row.password_hash,
-    );
-    await resetRateLimit(request, env);
-    return Response.json(
-      { ok: true, failedAttempts },
-      { headers: { "Set-Cookie": sessionCookie(request, token) } },
-    );
-  }
   if (path === "/api/auth/status" || path === "/api/bootstrap") {
     try {
       await authenticate(request, env);
@@ -345,7 +296,7 @@ async function api(request: Request, env: Env) {
       throw e;
     }
   }
-  const session = await authenticate(request, env);
+  await authenticate(request, env);
   if (path === "/api/account-usage")
     return Response.json(
       await accountUsage(env, url.searchParams.get("refresh") === "1"),
@@ -407,80 +358,10 @@ async function api(request: Request, env: Env) {
         ? await claimDeviceTitle(env, titleDeviceMatch[1]!)
         : await finishDeviceTitle(env, titleDeviceMatch[1]!, body),
     );
-  if (path === "/api/auth/logout") {
-    await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?")
-      .bind(session)
-      .run();
-    return Response.json(
-      { ok: true },
-      {
-        headers: {
-          "Set-Cookie":
-            "session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
-        },
-      },
-    );
-  }
-  if (path === "/api/auth/sessions" && method === "GET") {
-    const { results } = await env.DB.prepare(
-      "SELECT token_hash,device,created_at FROM sessions ORDER BY created_at DESC",
-    ).all<{ token_hash: string; device: string; created_at: number }>();
-    return Response.json(
-      results.map((s) => ({
-        id: s.token_hash,
-        device: s.device,
-        createdAt: s.created_at,
-        current: s.token_hash === session,
-      })),
-    );
-  }
-  if (path === "/api/auth/revoke") {
-    if (body.all === true) await env.DB.prepare("DELETE FROM sessions").run();
-    else
-      await env.DB.prepare("DELETE FROM sessions WHERE token_hash=?")
-        .bind(str(body.id, 128))
-        .run();
-    return Response.json({ ok: true });
-  }
-  if (path === "/api/auth/password") {
-    await rateLimit(request, env);
-    const row = await authRow(env);
-    if (!(await verifyPassword(str(body.password, 1024), row.password_hash)))
-      throw new HttpError(401, "密码错误");
-    const next = str(body.newPassword, 1024);
-    if (next.length < PASSWORD_MIN_LENGTH)
-      throw new HttpError(400, `新密码至少 ${PASSWORD_MIN_LENGTH} 个字符`);
-    const recovery = uuid() + uuid();
-    const changed = await env.DB.batch([
-      env.DB.prepare(
-        "UPDATE auth SET password_hash=?,recovery_hash=? WHERE id=1 AND password_hash=? AND EXISTS(SELECT 1 FROM sessions WHERE token_hash=?)",
-      ).bind(
-        await passwordHash(next),
-        await passwordHash(recovery),
-        row.password_hash,
-        session,
-      ),
-      env.DB.prepare("DELETE FROM sessions WHERE (SELECT changes())>0"),
-    ]);
-    if (!changed[0]!.meta.changes) throw new HttpError(401, "登录或密码已失效");
-    await resetRateLimit(request, env);
-    return Response.json({ ok: true, recoveryCode: recovery });
-  }
   if (path === "/api/settings/export" && method === "POST")
     return Response.json(await exportSettings(request, env, body));
   if (path === "/api/settings/import" && method === "POST")
     return Response.json(await importSettings(env, body));
-  if (path === "/api/auth/recovery-code" && method === "POST") {
-    await confirmPassword(request, env, body.password);
-    const code = uuid() + uuid();
-    const changed = await env.DB.prepare(
-      "UPDATE auth SET recovery_hash=? WHERE id=1 AND EXISTS(SELECT 1 FROM sessions WHERE token_hash=?)",
-    )
-      .bind(await passwordHash(code), session)
-      .run();
-    if (!changed.meta.changes) throw new HttpError(401, "登录已失效");
-    return Response.json({ recoveryCode: code });
-  }
   if (path === "/api/settings" && method === "GET")
     return Response.json(await settings(store));
   if (path === "/api/settings" && method === "PUT") {

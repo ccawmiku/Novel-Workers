@@ -1759,17 +1759,7 @@ function App() {
       </div>
     );
   if (!auth)
-    return (
-      <Login
-        onLogin={(notice) => {
-          setLoginNotice(notice ?? null);
-          saveLoginNotice(notice ?? null);
-          setAuth(true);
-        }}
-        error={error}
-        run={run}
-      />
-    );
+    return <div className="center"><p>Access 登录已失效，请重新打开页面。</p><a href="/cdn-cgi/access/login">重新登录</a></div>;
   const appContent = (
     <div
       className="app"
@@ -2020,12 +2010,7 @@ function App() {
                 label: "退出登录",
                 icon: <LogOut size={19} />,
                 separator: true,
-                onClick: () =>
-                  void run(async () => {
-                    await api("/auth/logout", "POST", {});
-                    setAuth(false);
-                    setChat(null);
-                  }),
+                onClick: () => window.location.assign("/cdn-cgi/access/logout"),
               },
             ]}
           />
@@ -3399,162 +3384,6 @@ function CodeBlock({ children }: { children: React.ReactNode }) {
     </div>
   );
 }
-function Login({
-  onLogin,
-  error,
-  run,
-}: {
-  onLogin: (notice?: LoginNotice) => void;
-  error: string;
-  run: (fn: () => Promise<void>) => Promise<void>;
-}) {
-  const [password, setPassword] = useState(""),
-    [recovery, setRecovery] = useState(false),
-    [next, setNext] = useState(""),
-    [loading, setLoading] = useState(false),
-    [message, setMessage] = useState(""),
-    [recoveryCode, setRecoveryCode] = useState("");
-  const [retryAt, setRetryAt] = useState(0),
-    [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (retryAt <= Date.now()) return;
-    const timer = setInterval(() => {
-      const current = Date.now();
-      setNow(current);
-      if (current >= retryAt) clearInterval(timer);
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [retryAt]);
-  const remaining = Math.max(0, Math.ceil((retryAt - now) / 1000));
-  if (recoveryCode)
-    return (
-      <div className="login-page">
-        <section className="login-card">
-          <h1>密码已重置</h1>
-          <p>请离线保存新的恢复码，原恢复码已失效，所有设备已退出。</p>
-          <code className="revealed-key">{recoveryCode}</code>
-          <button
-            className="primary"
-            onClick={() =>
-              download("在线AI-恢复码.txt", recoveryCode, "text/plain")
-            }
-          >
-            <I.download size={15} />
-            下载恢复码
-          </button>
-          <button onClick={() => setRecoveryCode("")}>
-            <I.confirm size={15} />
-            已保存，返回登录
-          </button>
-        </section>
-      </div>
-    );
-  return (
-    <div className="login-page">
-      <form
-        className="login-card"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (loading || retryAt > Date.now()) return;
-          setLoading(true);
-          void run(async () => {
-            try {
-              const result = await api<{
-                recoveryCode?: string;
-                failedAttempts?: LoginNotice;
-              }>("/auth/" + (recovery ? "recover" : "login"), "POST", {
-                password,
-                newPassword: next,
-              });
-              if (recovery) {
-                setRecovery(false);
-                setPassword("");
-                setRecoveryCode(result.recoveryCode ?? "");
-                setMessage("密码已重置。请使用新密码登录；原恢复码已失效。");
-              } else onLogin(result.failedAttempts);
-            } catch (e) {
-              if (e instanceof ApiError && e.retryAt) {
-                setRetryAt(e.retryAt);
-                setNow(Date.now());
-              }
-              throw e;
-            } finally {
-              setPassword("");
-              setNext("");
-              setLoading(false);
-            }
-          });
-        }}
-      >
-        <Sparkles className="welcome-symbol" size={44} aria-hidden="true" />
-        <h1>在线AI</h1>
-        <p className="muted">
-          {recovery ? "使用离线恢复码重置访问密码" : "登录，继续你的思考。"}
-        </p>
-        <label>
-          {recovery ? "离线恢复码" : "访问密码"}
-          <input
-            className="du-input du-input-sm"
-            autoFocus
-            required
-            autoComplete={recovery ? "off" : "current-password"}
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </label>
-        {recovery && (
-          <label>
-            新密码
-            <input
-              className="du-input du-input-sm"
-              required
-              type="password"
-              minLength={PASSWORD_MIN_LENGTH}
-              autoComplete="new-password"
-              value={next}
-              onChange={(e) => setNext(e.target.value)}
-            />
-          </label>
-        )}
-        {error && (
-          <p className="danger-text" role="alert">
-            {error}
-          </p>
-        )}
-        {message && <p>{message}</p>}
-        {remaining > 0 && (
-          <p className="muted" role="status">
-            此 IP 暂时无法登录，{Math.floor(remaining / 60)} 分 {remaining % 60}{" "}
-            秒后重试。
-          </p>
-        )}
-        <button
-          className="primary"
-          disabled={loading || remaining > 0}
-          type="submit"
-        >
-          <I.login size={15} />
-          {loading
-            ? "正在验证…"
-            : remaining > 0
-              ? "暂时封禁"
-              : recovery
-                ? "重置密码"
-                : "登录"}
-        </button>
-        <button
-          type="button"
-          className="text-button"
-          onClick={() => setRecovery(!recovery)}
-        >
-          <I.password size={15} />
-          {recovery ? "返回登录" : "使用恢复码"}
-        </button>
-      </form>
-    </div>
-  );
-}
 function SettingsPanel({
   close,
   initialTab,
@@ -3602,10 +3431,6 @@ function SettingsPanel({
     await api("/settings", "PUT", next);
     await refresh();
   }
-  useEffect(() => {
-    if (tab === "security")
-      void run(async () => setSessions(await api("/auth/sessions")));
-  }, [tab]);
   const modelRows = providers
     .flatMap((p) => p.models.map((m) => ({ ...m, p })))
     .filter((m) =>
@@ -4005,130 +3830,7 @@ function SettingsPanel({
           <AppearanceSettings value={appearance} onChange={setAppearance} />
         )}
         {tab === "security" && (
-          <>
-            <h3>登录设备</h3>
-            {sessions.map((s) => (
-              <div className="provider-card du-card" key={s.id}>
-                <div>
-                  {s.current ? "当前设备" : "其他设备"}
-                  <small>{s.device}</small>
-                  <small>{new Date(s.createdAt).toLocaleString()}</small>
-                </div>
-                <button
-                  onClick={() =>
-                    void run(async () => {
-                      await api("/auth/revoke", "POST", { id: s.id });
-                      if (s.current) onLogout();
-                      else setSessions(await api("/auth/sessions"));
-                    })
-                  }
-                >
-                  <I.logout size={15} />
-                  退出
-                </button>
-              </div>
-            ))}
-            <button
-              onClick={() =>
-                void run(async () => {
-                  await api("/auth/revoke", "POST", { all: true });
-                  onLogout();
-                })
-              }
-            >
-              <I.logout size={15} />
-              退出全部设备
-            </button>
-            <h3>修改密码</h3>
-            <label>
-              当前密码
-              <input
-                className="du-input du-input-sm"
-                type="password"
-                autoComplete="current-password"
-                value={oldPassword}
-                onChange={(e) => setOldPassword(e.target.value)}
-              />
-            </label>
-            <button
-              disabled={!oldPassword}
-              onClick={() =>
-                void run(async () => {
-                  const result = await api<{ recoveryCode: string }>(
-                    "/auth/recovery-code",
-                    "POST",
-                    { password: oldPassword },
-                  );
-                  setRecovery(result.recoveryCode);
-                  setRecoveryRevoked(false);
-                  setOldPassword("");
-                })
-              }
-            >
-              <I.password size={15} />
-              更新离线恢复码
-            </button>
-            <label>
-              新密码（至少 {PASSWORD_MIN_LENGTH} 字符）
-              <input
-                className="du-input du-input-sm"
-                type="password"
-                autoComplete="new-password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-              />
-            </label>
-            <button
-              disabled={newPassword.length < PASSWORD_MIN_LENGTH}
-              onClick={() => {
-                void run(async () => {
-                  const r = await api<{ recoveryCode: string }>(
-                    "/auth/password",
-                    "POST",
-                    { password: oldPassword, newPassword },
-                  );
-                  setRecovery(r.recoveryCode);
-                  setRecoveryRevoked(true);
-                  setOldPassword("");
-                  setNewPassword("");
-                });
-              }}
-            >
-              <I.password size={15} />
-              更改密码并退出全部设备
-            </button>
-            {recovery && (
-              <div className="recovery-box">
-                <strong>请立即离线保存新的恢复码</strong>
-                <code>{recovery}</code>
-                <p>
-                  {recoveryRevoked
-                    ? "所有会话已注销；关闭后请重新登录。"
-                    : "旧恢复码已失效，登录会话保留。"}
-                </p>
-                <button
-                  onClick={() =>
-                    recoveryRevoked ? onLogout() : setRecovery("")
-                  }
-                >
-                  <I.confirm size={15} />
-                  已保存{recoveryRevoked ? "，返回登录" : ""}
-                </button>
-              </div>
-            )}
-            <hr />
-            <button
-              onClick={() =>
-                void run(async () => {
-                  await api("/auth/logout", "POST", {});
-                  onLogout();
-                })
-              }
-            >
-              <LogOut size={16} />
-              退出当前设备
-            </button>
-          </>
+          <section><h3>Cloudflare Access</h3><p>登录和会话由 Cloudflare Access 管理。</p><button onClick={() => window.location.assign("/cdn-cgi/access/logout")}><LogOut size={16} />退出登录</button></section>
         )}
       </div>
     </div>

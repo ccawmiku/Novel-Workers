@@ -8,11 +8,7 @@ const routes: [RegExp, string[]][] = [
   [/^\/api\/jobs\/[^/]+\/events$/, ["GET"]],
   [/^\/api\/device\/titles\/[^/]+\/(claim|finish)$/, ["POST"]],
   [/^\/api\/device\/jobs\/[^/]+\/(checkpoint|finish)$/, ["POST"]],
-  [
-    /^\/api\/auth\/(login|recover|logout|password|revoke|recovery-code)$/,
-    ["POST"],
-  ],
-  [/^\/api\/auth\/(status|sessions)$/, ["GET"]],
+  [/^\/api\/auth\/status$/, ["GET"]],
   [/^\/api\/settings$/, ["GET", "PUT"]],
   [/^\/api\/settings\/(export|import)$/, ["POST"]],
   [/^\/api\/providers$/, ["GET", "POST"]],
