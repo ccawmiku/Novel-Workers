@@ -1,7 +1,5 @@
+import { withAccess } from "./access";
 import { test, expect } from "@playwright/test";
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { defaultSettings } from "../../src/shared/chat";
 
 test("IME confirmation leaves the composer draft available for a later Enter", async ({
@@ -48,12 +46,6 @@ test("IME confirmation leaves the composer draft available for a later Enter", a
 test("repeated questions switch complete user-answer sends on desktop and phone", async ({
   page,
 }) => {
-  const { password } = JSON.parse(
-    await readFile(
-      join(homedir(), ".config/workers-chat/local-login.json"),
-      "utf8",
-    ),
-  );
   let generations = 0;
   await page.route(
     /\/api\/chats\/[^/]+\/(send|regenerate|retry|continue|title)$/,
@@ -66,9 +58,9 @@ test("repeated questions switch complete user-answer sends on desktop and phone"
     },
   );
   await page.setViewportSize({ width: 1440, height: 1000 });
+  expect(await (await page.request.get("/api/auth/status")).json()).toEqual({ authenticated: false });
+  await withAccess(page);
   await page.goto("/");
-  await page.getByLabel("访问密码", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "登录", exact: true }).click();
   await page.locator(".new-chat").waitFor();
   const id = await page.evaluate(async () => {
     const response = await fetch("/api/import", {
@@ -160,21 +152,17 @@ test("repeated questions switch complete user-answer sends on desktop and phone"
   expect(Object.keys(result.chat.messages)).toHaveLength(4);
   expect(generations).toBe(0);
 });
-test("desktop/mobile login, import, branch navigation and cloud draft", async ({
+test("desktop/mobile Access session, import, branch navigation and cloud draft", async ({
   page,
 }) => {
-  const credential = JSON.parse(
-    await readFile(
-      join(homedir(), ".config/workers-chat/local-login.json"),
-      "utf8",
-    ),
-  ) as { password: string };
+  // This journey covers both viewports, branch layouts and a debounced cloud save.
+  test.setTimeout(60000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.setViewportSize({ width: 1440, height: 1000 });
+  expect(await (await page.request.get("/api/auth/status")).json()).toEqual({ authenticated: false });
+  await withAccess(page);
   await page.goto("/");
-  await page.getByLabel("访问密码", { exact: true }).fill(credential.password);
-  await page.getByRole("button", { name: "登录", exact: true }).click();
   await page.locator(".new-chat").waitFor();
   const fixture = [
     {
